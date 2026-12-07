@@ -1,4 +1,5 @@
 -- プロセスと、動いている claude(claude agents --json)の取得
+local backend = require("claude-term.backend")
 local config = require("claude-term.config")
 local util = require("claude-term.util")
 
@@ -100,36 +101,48 @@ function M.descendants(procs, root)
   end)
 end
 
--- 引数が dtach -A <sock> … のプロセスなら <sock> を返す
--- ディレクトリでは絞らない。前の場所や別の名前で作ったソケットも、つなぎ直しに使えるようにするため
----@param args string
----@return string?
-function M.socket_of(args)
-  return args:match("^%S*dtach %-A (%S+)")
-end
-
--- pids の中の dtach のソケット。dtach を通していなければ nil
+-- pids の中の backend の名前。backend を通していなければ nil
 ---@param procs table<integer, ClaudeProc>
 ---@param pids table<integer, boolean>
----@return string?
-function M.socket_in(procs, pids)
+---@return ClaudeAttach?
+function M.attach_in(procs, pids)
   return vim.iter(pairs(pids)):map(function(pid)
-    return procs[pid] and M.socket_of(procs[pid].args)
+    return procs[pid] and backend.attach_of(procs[pid].args)
   end):next()
 end
 
+-- terminal の中の backend の名前
+---@param buf integer
+---@return ClaudeAttach?
+function M.attach_of_term(buf)
+  local procs = M.procs_now()
+  return M.attach_in(procs, M.descendants(procs, vim.b[buf].terminal_job_pid))
+end
+
+-- 動いている claude が backend の中にいれば、その名前
+---@param agent ClaudeAgent
+---@return ClaudeAttach?
+function M.attach_of_agent(agent)
+  local procs = M.procs_now()
+  local p = agent.pid and procs[agent.pid]
+  local parent = p and procs[p.ppid]
+  return parent and backend.attach_of(parent.args) or nil
+end
+
 -- terminal のジョブとその子孫の pid
--- dtach を通していれば claude は terminal の外(dtach の master)の子なので、同じソケットを使うプロセスの子孫も加える
+-- backend を通していれば claude は terminal の外(dtach の master や zmx の daemon)の子なので、同じ名前を使うプロセスの子孫も加える
 ---@param buf integer
 ---@return table<integer, boolean>
 function M.job_pids(buf)
   local procs = M.procs_now()
   local own = M.descendants(procs, vim.b[buf].terminal_job_pid)
-  local sock = M.socket_in(procs, own)
-  return sock
+  local a = M.attach_in(procs, own)
+  local key = a and backend.key(a)
+  return key
       and vim.iter(pairs(procs))
         :filter(function(pid, p)
-          return not own[pid] and M.socket_of(p.args) == sock
+          local other = not own[pid] and backend.attach_of(p.args)
+          return other and backend.key(other) == key
         end)
         :fold(own, function(acc, pid)
           return vim.tbl_extend("force", acc, M.descendants(procs, pid))
@@ -142,7 +155,8 @@ end
 ---@return string[]
 local function term_patterns()
   local claude = vim.pesc(util.sh(config.options.claude_cmd))
-  return vim.list_extend({ "^" .. claude .. " ", "^%S*dtach %-A %S+ .- " .. claude .. " " }, config.options.term_patterns or {})
+  local wrapped = vim.iter(pairs(backend.all)):map(function(_, b) return b.term_pattern(claude) end):totable()
+  return vim.iter({ { "^" .. claude .. " " }, wrapped, config.options.term_patterns or {} }):flatten():totable()
 end
 
 -- terminal のバッファ名が claude を動かしているものか。ロードしていないバッファにも使える

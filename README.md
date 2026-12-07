@@ -5,14 +5,14 @@ Claude Code を Neovim の terminal で動かすためのプラグイン。
 ## 機能
 
 - **Neovim を閉じても claude を止めない**
-  - dtach の中で claude を動かす
+  - zmx か dtach の中で claude を動かす
   - Neovim を閉じても、claude はそのまま動き続ける
-  - あとで同じソケットにつなぎ直せる
+  - あとでつなぎ直せる。zmx なら、前の出力も戻る
 - **会話を選んで resume する**
   - `~/.claude/projects`(`CLAUDE_CONFIG_DIR` があればその下の `projects`)の会話を、全プロジェクトから新しい順に出す
   - 選ぶと次のように動く
     - この Neovim の中で動いていれば、そのウィンドウへ移る
-    - 外の dtach の中で動いていれば、つなぎ直す
+    - 外の zmx や dtach の中で動いていれば、つなぎ直す
     - 止まっていれば `claude --resume` で再開する
   - 左端の印で、claude の状態がわかる
     - `⋯`: 返信中
@@ -23,7 +23,7 @@ Claude Code を Neovim の terminal で動かすためのプラグイン。
     - 時刻は `stdpath("state")/claude-term/seen.json` に書いておく
     - 一度も見ていない会話は、未読にしない
 - **`:mksession` と連携する**(任意)
-  - セッションを読み込むと、同じソケットにつなぎ直す
+  - セッションを読み込むと、同じ zmx のセッションや dtach のソケットにつなぎ直す
   - claude が止まっていれば、元の会話を `--resume` で再開する
 
 ウィンドウの管理はしない。次のどちらかで使う。
@@ -37,7 +37,7 @@ Claude Code を Neovim の terminal で動かすためのプラグイン。
 
 - Neovim 0.11 以降
 - `claude`(Claude Code)、`rg`
-- `dtach`(任意。macOS なら `brew install dtach`)
+- `zmx` か `dtach`(任意。macOS なら `brew install neurosnap/tap/zmx` か `brew install dtach`)
 
 ## セットアップ(lazy.nvim)
 
@@ -61,14 +61,14 @@ Claude Code を Neovim の terminal で動かすためのプラグイン。
 | キー              | 説明                                                                                       | 既定値                          |
 | ----------------- | ------------------------------------------------------------------------------------------ | ------------------------------- |
 | `claude_cmd`      | claude の実行ファイル(パスでもよい)。引数は含めない                                       | `"claude"`                      |
-| `dtach`           | `"auto"`: あれば使う / `true`: なければエラーを通知して起動しない / `false`: 使わない      | `"auto"`                        |
+| `backend`         | `"auto"`: zmx、dtach の順に探し、あれば使う / `"zmx"` か `"dtach"`: なければエラーを通知して起動しない / `false`: 使わない | `"auto"` |
 | `socket_dir`      | dtach のソケットを置く場所                                                                 | `stdpath("cache")/claude-term`  |
 | `term_patterns`   | 既定のものに加えて、claude の terminal と見なすコマンドの Lua パターン                     | `nil`                           |
 | `session`         | `:mksession` との連携                                                                      | `true`                          |
 | `session_skip`    | `fun(buf): boolean`。true を返した terminal は、セッションファイルの書き換えから除く        | `nil`                           |
 | `notify_detached` | 起動後、誰もつながっていない claude があれば知らせる                                       | `true`                          |
 
-`socket_dir` には、空白を含まない短いパスを指定する。
+dtach を使うときは、`socket_dir` に空白を含まない短いパスを指定する。
 
 - macOS では、ソケットのパスが 104 バイトまでに制限されている
 - ソケットのパスは ps の出力から読み取るので、空白があると読み取れない
@@ -79,15 +79,15 @@ Claude Code を Neovim の terminal で動かすためのプラグイン。
 | コマンド          | 説明                                                         |
 | ----------------- | ------------------------------------------------------------ |
 | `:ClaudeSessions` | 全プロジェクトの会話を出し、選んだものを resume する         |
-| `:ClaudeAttach`   | dtach の中で動いていて、誰もつながっていない claude につなぐ |
+| `:ClaudeAttach`   | zmx や dtach の中で動いていて、誰もつながっていない claude につなぐ |
 
 ## API
 
 ```lua
 local ct = require("claude-term")
 
-ct.cmd(args?, { socket? })   -- terminal で動かすコマンド(文字列)。socket を渡すとそこにつなぐ。渡さなければ、dtach を使うときは新しいソケットを作る
-ct.open(args?, { cwd?, socket? }) -- 今のウィンドウに terminal を出して claude を動かす
+ct.cmd(args?, { attach? })   -- terminal で動かすコマンド(文字列)。attach({ backend, name })を渡すとそこにつなぐ。渡さなければ、backend を使うときは新しい名前で起動する
+ct.open(args?, { cwd?, attach? }) -- 今のウィンドウに terminal を出して claude を動かす
 ct.session_id(buf)           -- terminal の claude が話している会話の id
 ct.restore_cmd(buf)          -- セッションを読み込んだときに動かすコマンド
 ct.list(cb)                  -- 全プロジェクトの会話と、動いている claude を cb(sessions, agents) に渡す(非同期)
@@ -116,7 +116,7 @@ util.status_mark(session.status)  -- 一覧の左端に出す印と、そのハ�
 
 ## kocmd.nvim と組み合わせる
 
-`cmd` には関数を渡す。起動のたびに新しいソケットを作るため。
+`cmd` には関数を渡す。起動のたびに新しい名前で起動するため。
 
 ```lua
 {
@@ -148,9 +148,23 @@ kocmd も `restore_cmd` でセッションファイルを書き換える。二�
 }
 ```
 
-## dtach について
+## zmx と dtach について
 
-claude は次のコマンドで動かす。
+zmx も dtach も、Neovim を閉じても claude を動かし続けるために使う。`backend = "auto"` では、両方あれば zmx を使う。
+
+| | zmx | dtach |
+| --- | --- | --- |
+| つなぎ直したときの画面 | 前の出力が戻る | 描き直した画面だけが出る |
+| 切り離しのキー | `Ctrl+\`(変えられない) | なし(`-E` で無効にする) |
+| 名前 | `claude-<16 桁の hex>` のセッション名 | `socket_dir` の中のソケット |
+
+zmx では、claude を次のコマンドで動かす。セッションが生きていればつなぎ直し、なければ claude を起動する。
+
+```sh
+zmx attach claude-<hex> claude ...
+```
+
+dtach では、次のコマンドで動かす。
 
 ```sh
 dtach -A <socket> -E -r ctrl_l claude ...
@@ -159,6 +173,8 @@ dtach -A <socket> -E -r ctrl_l claude ...
 - `-A`: ソケットが生きていればつなぎ直し、なければ claude を起動する
 - `-E`: 切り離しのキーを無効にする。全部のキーを claude に渡すため
 - `-r ctrl_l`: つなぎ直したら Ctrl-L を送り、画面を描き直させる
+
+`backend` を変えても、前の backend で起動した claude にはそのままつなぎ直せる。ps の引数を zmx と dtach の両方の形で読むため。
 
 claude を止めるには、claude の中で終了する(`/exit` や Ctrl-C を 2 回)。terminal のバッファを消しても claude は止まらない。
 

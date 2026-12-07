@@ -1,7 +1,7 @@
 -- Claude Code を Neovim の terminal で動かす
--- dtach の中で動かし、Neovim を閉じても claude を止めない。あとでつなぎ直せる。全プロジェクトの会話から選んで resume する
+-- zmx か dtach の中で動かし、Neovim を閉じても claude を止めない。あとでつなぎ直せる。全プロジェクトの会話から選んで resume する
+local backend = require("claude-term.backend")
 local config = require("claude-term.config")
-local dtach = require("claude-term.dtach")
 local proc = require("claude-term.proc")
 local seen = require("claude-term.seen")
 local transcript = require("claude-term.transcript")
@@ -13,7 +13,7 @@ local M = {}
 -- 起動
 ----------------------------------------------------------------------
 
--- dtach を通さずに claude を動かすコマンド
+-- backend を通さずに claude を動かすコマンド
 ---@param args string[]
 ---@return string
 local function plain(args)
@@ -26,30 +26,35 @@ function M.claude_cmd()
   return config.options.claude_cmd
 end
 
-local function notify_missing()
-  vim.notify("claude-term: dtach が見つかりません", vim.log.levels.ERROR)
+---@param exe string
+local function notify_missing(exe)
+  vim.notify("claude-term: " .. exe .. " が見つかりません", vim.log.levels.ERROR)
 end
 
--- dtach が見つからないときに返す、何もしないコマンド
+-- backend が見つからないときに返す、何もしないコマンド
 local NOOP = "false"
 
 -- terminal で claude を動かすコマンド
--- opts.socket を渡すと、dtach = false でもそのソケットにつなぐ(:ClaudeAttach などのつなぎ直し)
--- 渡さなければ、dtach を使うときは新しいソケットを作る
+-- opts.attach を渡すと、setup の backend によらず、そこにつなぐ(:ClaudeAttach などのつなぎ直し)
+-- 渡さなければ、backend を使うときは新しい名前で起動する
 -- kocmd などに渡す前提なので文字列にする。リストで渡すとバッファ名がフルパスになり、claude の terminal だと分からなくなる
--- 要る dtach が見つからなければ、エラーを通知して何もしないコマンドを返す
+-- 要る backend が見つからなければ、エラーを通知して何もしないコマンドを返す
 ---@param args? string[] claude に渡す引数
----@param opts? { socket?: string }
+---@param opts? { attach?: ClaudeAttach }
 ---@return string
 function M.cmd(args, opts)
-  local sock = opts and opts.socket
-  local use = dtach.enabled()
-  if sock and vim.fn.executable("dtach") == 1 then
-    return dtach.command(sock, args)
-  elseif use then
-    return dtach.command(dtach.new_socket(), args)
-  elseif use == nil or sock then
-    notify_missing()
+  local a = opts and opts.attach
+  local kind = backend.kind()
+  local existing = a and backend.command(a, args)
+  if existing then
+    return existing
+  elseif a then
+    notify_missing(a.backend)
+    return NOOP
+  elseif kind then
+    return backend.all[kind].command(backend.all[kind].new_name(), args)
+  elseif kind == nil then
+    notify_missing(tostring(config.options.backend))
     return NOOP
   else
     return plain(args or {})
@@ -58,10 +63,10 @@ end
 
 -- 今のウィンドウに新しい terminal を出して claude を動かす。Neovim の cwd は変えず、claude だけを cwd で動かす
 ---@param args? string[] claude に渡す引数
----@param opts? { cwd?: string, socket?: string }
+---@param opts? { cwd?: string, attach?: ClaudeAttach }
 function M.open(args, opts)
   opts = opts or {}
-  local cmd = M.cmd(args, { socket = opts.socket })
+  local cmd = M.cmd(args, { attach = opts.attach })
   if cmd ~= NOOP then
     vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))
     vim.fn.jobstart(cmd, { term = true, cwd = opts.cwd })
@@ -84,18 +89,19 @@ function M.session_id(buf)
   return path and transcript.has_conversation(path) and agent.sessionId or nil
 end
 
--- セッションを読み込んだときに terminal で動かすコマンド。ソケットも会話も分からなければ nil を返し、元のコマンドのままにする
--- dtach の中なら同じソケットにつなぎ直す。claude が止まっていれば --resume で会話を再開する
+-- セッションを読み込んだときに terminal で動かすコマンド。backend の名前も会話も分からなければ nil を返し、元のコマンドのままにする
+-- backend の中なら同じ名前につなぎ直す。claude が止まっていれば --resume で会話を再開する
 ---@param buf integer
 ---@return string?
 function M.restore_cmd(buf)
   local id = M.session_id(buf)
-  local sock = proc.is_claude_term(buf) and dtach.socket_of_term(buf) or nil
+  local a = proc.is_claude_term(buf) and proc.attach_of_term(buf) or nil
+  local kind = backend.kind()
   local args = id and { "--resume", id } or {}
-  if sock then
-    return dtach.command(sock, args)
-  elseif id and dtach.enabled() then
-    return dtach.command(dtach.socket_for(id), args)
+  if a then
+    return backend.command(a, args)
+  elseif id and kind then
+    return backend.all[kind].command(backend.all[kind].name_for(id), args)
   elseif id then
     return plain(args)
   else
@@ -185,12 +191,20 @@ local function new_session(agent)
   return vim.tbl_extend("force", s, { status = status_of(s) })
 end
 
--- 誰もつながっていない dtach の中の claude。まだ話していないものも出す。出さないと、つなぎ直す手段がなくなる
+-- 誰もつながっておらず、この Neovim のどのバッファも使っていない claude
+-- セッションから戻したまま一度も開いていない terminal は、開けばつながるので除く
+---@return ClaudeDetached[]
+local function unclaimed()
+  local names = vim.iter(vim.api.nvim_list_bufs()):map(vim.api.nvim_buf_get_name):join("\n")
+  return vim.tbl_filter(function(d) return not names:find(d.name, 1, true) end, backend.detached())
+end
+
+-- 誰もつながっていない backend の中の claude。まだ話していないものも出す。出さないと、つなぎ直す手段がなくなる
 ---@param all ClaudeSession[]
 ---@param running ClaudeAgent[]
 ---@return ClaudeSession[]
 local function detached_sessions(all, running)
-  local found = dtach.unclaimed()
+  local found = unclaimed()
   local by_pid = vim.iter(found):fold({}, function(acc, d)
     if d.pid then
       acc[d.pid] = d
@@ -199,7 +213,10 @@ local function detached_sessions(all, running)
   end)
   local known = vim.iter(all)
     :filter(function(s) return s.agent ~= nil and s.agent.pid ~= nil and by_pid[s.agent.pid] ~= nil end)
-    :map(function(s) return vim.tbl_extend("force", s, { socket = by_pid[s.agent.pid].socket }) end)
+    :map(function(s)
+      local d = by_pid[s.agent.pid]
+      return vim.tbl_extend("force", s, { attach = { backend = d.backend, name = d.name } })
+    end)
     :totable()
   local agents = vim.iter(running):fold({}, function(acc, a)
     if a.pid then
@@ -208,9 +225,9 @@ local function detached_sessions(all, running)
     return acc
   end)
   local rest = vim.iter(found)
-    :filter(function(d) return not vim.iter(known):any(function(s) return s.socket == d.socket end) end)
+    :filter(function(d) return not vim.iter(known):any(function(s) return backend.key(s.attach) == backend.key(d) end) end)
     :map(function(d)
-      return vim.tbl_extend("force", new_session(d.pid and agents[d.pid] or nil), { socket = d.socket })
+      return vim.tbl_extend("force", new_session(d.pid and agents[d.pid] or nil), { attach = { backend = d.backend, name = d.name } })
     end)
     :totable()
   return vim.list_extend(known, rest)
@@ -255,7 +272,7 @@ function M.resume(s)
   local win = running_here and vim.fn.win_findbuf(s.buf)[1]
   -- background の claude も、同じ会話に書き込むので外で動いているものとして扱う
   local outside = not running_here and s.agent ~= nil
-  local sock = s.socket or (outside and dtach.socket_of_agent(s.agent)) or nil
+  local a = s.attach or (outside and proc.attach_of_agent(s.agent)) or nil
   local cwd = vim.fn.isdirectory(s.cwd) == 1 and s.cwd or nil
   if win then
     -- この Neovim の中で表示中なら、そのウィンドウへ移動する
@@ -263,9 +280,9 @@ function M.resume(s)
   elseif running_here then
     -- この Neovim の中で隠れていれば、今のウィンドウに出す
     vim.api.nvim_win_set_buf(0, s.buf)
-  elseif sock then
-    -- 外の dtach の中で動いていれば、同じソケットにつなぐ(閉じた Neovim に残っていたものなど)
-    M.open(s.id and { "--resume", s.id } or {}, { cwd = cwd, socket = sock })
+  elseif a then
+    -- 外の backend の中で動いていれば、同じ名前につなぐ(閉じた Neovim に残っていたものなど)
+    M.open(s.id and { "--resume", s.id } or {}, { cwd = cwd, attach = a })
   elseif outside then
     -- 外で動いているものを resume すると、同じ会話に 2 つのプロセスが書き込むことになるので、resume せずに知らせる
     vim.notify("claude: この会話は別の場所で動いています(pid " .. tostring(s.agent.pid) .. ")", vim.log.levels.WARN)
@@ -278,7 +295,7 @@ end
 
 -- vim.ui.select で一覧を出し、選んだものを resume する。Snacks・Telescope・fzf-lua のどの ui_select 実装でも動く
 -- root を渡すと、その中(サブディレクトリを含む)で動いた会話だけを出す
--- detached = true なら、dtach の中で動いていて誰もつながっていないものだけを出す
+-- detached = true なら、backend の中で動いていて誰もつながっていないものだけを出す
 -- open = true なら、この Neovim のバッファで動いているものだけを出す
 -- root で絞ったときはどれも同じプロジェクトなので、プロジェクト名の列を出さない
 ---@param opts? { root?: string, detached?: boolean, open?: boolean }
@@ -297,7 +314,9 @@ function M.select(opts)
           local branch = s.branch and s.branch ~= "" and ("  [" .. s.branch .. "]") or ""
           -- 長いプロジェクト名で列がずれないように、幅を超えた分は切る
           local project = width > 0 and (util.pad(vim.fn.strcharpart(s.project, 0, width), width) .. "  ") or ""
-          return ("%s %s  %s%s%s"):format(util.status_mark(s.status), util.format_time(s.time), project, s.title, branch)
+          -- 自分で付けたタイトルか、自動で付いたタイトルかを見分けられるように、前者に印を付ける
+          local named = s.named and "✎ " or "  "
+          return ("%s %s  %s%s%s%s"):format(util.status_mark(s.status), util.format_time(s.time), project, named, s.title, branch)
         end,
       }, function(s)
         if s then
@@ -317,7 +336,7 @@ end
 ---@param group integer
 local function notify_detached(group)
   local function check()
-    local n = #dtach.unclaimed()
+    local n = #unclaimed()
     if n > 0 then
       vim.notify(("claude: 誰もつながっていない claude が %d 個あります(:ClaudeAttach でつなぐ)"):format(n), vim.log.levels.INFO)
     end
@@ -352,11 +371,12 @@ function M.setup(opts)
   })
   -- バッファの番号は次の起動で変わるので、終了する前に会話の id ごとにファイルへ書いておく
   vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = function() seen.save(M.session_id) end })
-  local problem = dtach.enabled() ~= false and dtach.socket_dir_problem()
+  local kind = backend.kind()
+  local problem = kind and backend.all[kind].problem()
   if problem then
     vim.notify("claude-term: " .. problem, vim.log.levels.WARN)
   end
-  if config.options.notify_detached and dtach.enabled() then
+  if config.options.notify_detached and kind then
     notify_detached(group)
   end
 end

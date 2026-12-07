@@ -62,4 +62,10 @@ function M.sh(s)
   return s:match("^[%w/._+=:@-]+$") and s or vim.fn.shellescape(s)
 end
 
+-- 16 文字の乱数の hex。新しいソケットやセッションの名前に使う
+---@return string
+function M.random_hex()
+  return (vim.uv.random(8):gsub(".", function(c) return ("%02x"):format(c:byte()) end))
+end
+
 return M

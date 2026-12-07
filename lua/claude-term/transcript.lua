@@ -39,16 +39,17 @@ end
 ---@alias ClaudeStatus "busy"|"unread"|"idle"
 
 ---@class ClaudeSession
----@field id? string 会話がまだない(dtach の中で動いているだけの)ものは nil
+---@field id? string 会話がまだない(backend の中で動いているだけの)ものは nil
 ---@field path? string transcript
 ---@field title string
+---@field named? boolean タイトルを /rename などで付けた(custom-title がある)
 ---@field cwd string claude を起動した場所(会話の途中で cd した先ではない)
 ---@field branch? string
 ---@field time string ISO 8601(UTC)
 ---@field project string cwd の末尾。表示用
 ---@field agent? ClaudeAgent 動いている場合
 ---@field buf? integer この Neovim の中で動いている場合の terminal バッファ
----@field socket? string 誰もつながっていない dtach のソケット(:ClaudeAttach のみ)
+---@field attach? ClaudeAttach 誰もつながっていない backend の名前(:ClaudeAttach のみ)
 ---@field status? ClaudeStatus 動いている場合
 
 local title_types = { "custom-title", "agent-name", "ai-title", "last-prompt" }
@@ -138,6 +139,7 @@ local function read_sessions(stdout)
         id = vim.fn.fnamemodify(path, ":t:r"),
         path = path,
         title = clean_title(vim.iter(title_types):map(function(t) return titles[t] end):next()),
+        named = titles["custom-title"] ~= nil,
         cwd = cwd,
         branch = tail.gitBranch,
         time = tail.timestamp or "",

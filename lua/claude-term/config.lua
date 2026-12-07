@@ -4,7 +4,7 @@ local M = {}
 -- setup に渡すオプション。どれも省略でき、省いたものは既定値になる
 ---@class ClaudeTermSetupOptions
 ---@field claude_cmd? string claude の実行ファイル(パスでもよい)。引数は含めない
----@field dtach? "auto"|boolean "auto": あれば使う / true: なければエラーを通知して起動しない / false: 使わない
+---@field backend? "auto"|"zmx"|"dtach"|false "auto": zmx、dtach の順に探し、あれば使う / "zmx" か "dtach": なければエラーを通知して起動しない / false: 使わない
 ---@field socket_dir? string dtach のソケットを置く場所。既定は stdpath("cache")/claude-term
 ---@field term_patterns? string[] 既定のものに加えて、claude の terminal と見なすコマンドの Lua パターン
 ---@field session? boolean :mksession で保存した claude を、読み込み時に元の会話・同じソケットで再開する
@@ -14,14 +14,14 @@ local M = {}
 -- 既定値で埋めたあとのオプション
 ---@class ClaudeTermOptions : ClaudeTermSetupOptions
 ---@field claude_cmd string
----@field dtach "auto"|boolean
+---@field backend "auto"|"zmx"|"dtach"|false
 ---@field session boolean
 ---@field notify_detached boolean
 
 ---@type ClaudeTermOptions
 M.defaults = {
   claude_cmd = "claude",
-  dtach = "auto",
+  backend = "auto",
   socket_dir = nil,
   term_patterns = nil,
   session = true,

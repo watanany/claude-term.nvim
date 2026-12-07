@@ -1,4 +1,4 @@
--- :mksession との連携。読み込んだときに、claude を同じソケット・元の会話で再開する
+-- :mksession との連携。読み込んだときに、claude を同じ backend の名前・元の会話で再開する
 -- Neovim 本体のイベント(SessionWritePost / SessionLoadPost)だけを使うので、どのセッション管理のプラグインでも動く
 local config = require("claude-term.config")
 local proc = require("claude-term.proc")
@@ -23,7 +23,7 @@ local function rewritten(content)
       or acc
   end)
   -- 一度も開かれずに残っていた terminal は、保存のたびに書き戻されて溜まり続けるのでセッションファイルから消す
-  -- dtach の中で動いていれば :ClaudeAttach でつなげる
+  -- zmx や dtach の中で動いていれば :ClaudeAttach でつなげる
   ---@type table<string, boolean>
   local drop = vim.iter(terms)
     :filter(function(buf) return not vim.api.nvim_buf_is_loaded(buf) end)
